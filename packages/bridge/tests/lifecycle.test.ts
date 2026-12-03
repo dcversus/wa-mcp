@@ -200,6 +200,106 @@ function closeEvent(code: number) {
   return { connection: "close", lastDisconnect: { error: boomLike(code), date: new Date() } };
 }
 
+describe("WhatsApp Web version sent at login", () => {
+  const sentVersion = (call: number) =>
+    (mockMakeWASocket.mock.calls[call]?.[0] as { version?: number[] } | undefined)?.version;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test("sends the pinned version instead of the engine's default", async () => {
+    await startArranged();
+    expect(sentVersion(0)).toEqual([2, 3000, 1056491763]);
+  });
+
+  test("WA_WEB_VERSION overrides the pinned version", async () => {
+    vi.stubEnv("WA_WEB_VERSION", "2.3000.1999999999");
+    await startArranged();
+    expect(sentVersion(0)).toEqual([2, 3000, 1999999999]);
+  });
+
+  test("a malformed WA_WEB_VERSION falls back to the pinned version", async () => {
+    vi.stubEnv("WA_WEB_VERSION", "latest");
+    await startArranged();
+    expect(sentVersion(0)).toEqual([2, 3000, 1056491763]);
+  });
+
+  test(
+    "a 405 rejection fetches the current version and reconnects with it",
+    { timeout: 15_000 },
+    async () => {
+      vi.useFakeTimers();
+      const fetchWaWebVersion = vi.fn(async () => [2, 3000, 1999999999] as [number, number, number]);
+      const { latest, handle } = await startArranged({ fetchWaWebVersion });
+      latest().emit("connection.update", closeEvent(405));
+      expect(handle.status).toBe("reconnecting");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchWaWebVersion).toHaveBeenCalledTimes(1);
+      expect(mockMakeWASocket).toHaveBeenCalledTimes(2);
+      expect(sentVersion(1)).toEqual([2, 3000, 1999999999]);
+    },
+  );
+
+  test(
+    "a 405 keeps the current version when the fetch fails or returns an older one",
+    { timeout: 15_000 },
+    async () => {
+      vi.useFakeTimers();
+      const fetchWaWebVersion = vi
+        .fn<() => Promise<[number, number, number] | null>>()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce([2, 3000, 1]);
+      const { latest } = await startArranged({ fetchWaWebVersion });
+      latest().emit("connection.update", closeEvent(405));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sentVersion(1)).toEqual([2, 3000, 1056491763]);
+      latest().emit("connection.update", closeEvent(405));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetchWaWebVersion).toHaveBeenCalledTimes(2);
+      expect(sentVersion(2)).toEqual([2, 3000, 1056491763]);
+    },
+  );
+
+  test(
+    "a 405 never fetches when WA_WEB_VERSION pins the version",
+    { timeout: 15_000 },
+    async () => {
+      vi.useFakeTimers();
+      vi.stubEnv("WA_WEB_VERSION", "2.3000.5");
+      const fetchWaWebVersion = vi.fn(async () => [2, 3000, 1999999999] as [number, number, number]);
+      const { latest } = await startArranged({ fetchWaWebVersion });
+      latest().emit("connection.update", closeEvent(405));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchWaWebVersion).not.toHaveBeenCalled();
+      expect(sentVersion(1)).toEqual([2, 3000, 5]);
+    },
+  );
+
+  test("other close codes never fetch the version", { timeout: 15_000 }, async () => {
+    vi.useFakeTimers();
+    const fetchWaWebVersion = vi.fn(async () => null);
+    const { latest } = await startArranged({ fetchWaWebVersion });
+    latest().emit("connection.update", closeEvent(428));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchWaWebVersion).not.toHaveBeenCalled();
+    expect(mockMakeWASocket).toHaveBeenCalledTimes(2);
+  });
+
+  test("every close logs its status code and reason", async () => {
+    const warn = vi.fn();
+    const logger = Object.assign(pino({ level: "silent" }), { warn }) as unknown as BridgeLogger;
+    const { latest } = await startArranged({ logger, fetchWaWebVersion: async () => null });
+    latest().emit("connection.update", closeEvent(405));
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        { code: 405, reason: "boom 405" },
+        "connection closed: code 405 (boom 405)",
+      ),
+    );
+  });
+});
+
 test(
   "reconnects with exponential backoff after a non-logout close",
   { timeout: 15_000 },
