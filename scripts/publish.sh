@@ -8,6 +8,48 @@ cd "$(dirname "$0")/.."
 source ~/.nvm/nvm.sh >/dev/null 2>&1 || true
 nvm use 26 >/dev/null 2>&1 || true
 
+# npm asks for the owner's security key on a web page. It waits for that
+# approval only when it has a terminal; from an agent shell or a pipe it exits
+# with EOTP and hides the link. So npm always runs under a pseudo-terminal, and
+# the approval page opens in the browser as soon as npm prints its link.
+# WAMCP_OPEN overrides the opener (for example WAMCP_OPEN=true to open nothing).
+open_url() {
+  if [ -n "${WAMCP_OPEN:-}" ]; then
+    "$WAMCP_OPEN" "$1"
+  elif command -v open >/dev/null 2>&1; then
+    open "$1"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1
+  fi
+}
+with_pty() {
+  if [ "$(uname)" = "Darwin" ]; then
+    script -q /dev/null "$@"
+  else
+    script -qec "$(printf '%q ' "$@")" /dev/null
+  fi
+}
+publish_with_browser() {
+  local line opened="" status
+  set +e
+  with_pty "$@" 2>&1 | while IFS= read -r line; do
+    printf '%s\n' "$line"
+    if [ -z "$opened" ] && [[ "$line" =~ (https://www\.npmjs\.com/auth/cli/[A-Za-z0-9-]+) ]]; then
+      opened=1
+      echo "opening the npm approval page in your browser: approve it with your security key" >&2
+      open_url "${BASH_REMATCH[1]}" || echo "could not open a browser: open the link above yourself" >&2
+    fi
+  done
+  status=${PIPESTATUS[0]}
+  set -e
+  return "$status"
+}
+if [ "${WAMCP_PUBLISH_SELFTEST:-0}" = "1" ]; then
+  # exercises the terminal and browser handling with a stand-in for npm
+  publish_with_browser "$@"
+  exit $?
+fi
+
 version=$(node -p "require('./packages/cli/package.json').version")
 
 # a release is cut from merged main only (AGENTS.md "Versioning and releasing")
@@ -48,7 +90,7 @@ if [ "${WAMCP_NO_PUBLISH:-0}" = "1" ]; then
   trap - EXIT
   exit 0
 fi
-npm publish "$stage/wa-mcp-${version}.tgz" --access public "$@"
+publish_with_browser npm publish "$stage/wa-mcp-${version}.tgz" --access public "$@"
 git tag "v${version}"
 git push origin "v${version}"
 # release notes are this version's CHANGELOG section
