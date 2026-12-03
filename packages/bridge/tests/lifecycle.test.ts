@@ -230,7 +230,9 @@ describe("WhatsApp Web version sent at login", () => {
     { timeout: 15_000 },
     async () => {
       vi.useFakeTimers();
-      const fetchWaWebVersion = vi.fn(async () => [2, 3000, 1999999999] as [number, number, number]);
+      const fetchWaWebVersion = vi.fn(
+        async () => [2, 3000, 1999999999] as [number, number, number],
+      );
       const { latest, handle } = await startArranged({ fetchWaWebVersion });
       latest().emit("connection.update", closeEvent(405));
       expect(handle.status).toBe("reconnecting");
@@ -267,7 +269,9 @@ describe("WhatsApp Web version sent at login", () => {
     async () => {
       vi.useFakeTimers();
       vi.stubEnv("WA_WEB_VERSION", "2.3000.5");
-      const fetchWaWebVersion = vi.fn(async () => [2, 3000, 1999999999] as [number, number, number]);
+      const fetchWaWebVersion = vi.fn(
+        async () => [2, 3000, 1999999999] as [number, number, number],
+      );
       const { latest } = await startArranged({ fetchWaWebVersion });
       latest().emit("connection.update", closeEvent(405));
       await vi.advanceTimersByTimeAsync(1000);
@@ -380,7 +384,7 @@ test("WA_DEVICE_NAME overrides the browser device name", async () => {
     await trackedStart("/tmp/wa-mcp-test-auth", {});
     const call = mockMakeWASocket.mock.calls[0];
     if (!call) throw new Error("makeWASocket was not called");
-    expect((call[0] as UserFacingSocketConfig).browser).toEqual(["dc-bridge", "chrome", "0.1.2"]);
+    expect((call[0] as UserFacingSocketConfig).browser).toEqual(["dc-bridge", "chrome", "0.1.3"]);
   } finally {
     delete process.env.WA_DEVICE_NAME;
   }
@@ -397,7 +401,7 @@ test("opts.deviceName beats WA_DEVICE_NAME", async () => {
     expect((call[0] as UserFacingSocketConfig).browser).toEqual([
       "explicit-name",
       "chrome",
-      "0.1.2",
+      "0.1.3",
     ]);
   } finally {
     delete process.env.WA_DEVICE_NAME;
@@ -415,7 +419,7 @@ test("startBridge builds auth state from the store dir and sockets with fixed op
   const config = call[0] as UserFacingSocketConfig;
   expect(config.printQRInTerminal).toBe(false);
   expect(config.syncFullHistory).toBe(false);
-  expect(config.browser).toEqual(["wa-mcp", "chrome", "0.1.2"]);
+  expect(config.browser).toEqual(["wa-mcp", "chrome", "0.1.3"]);
   const authResult = await mockAuthState.mock.results[0]?.value;
   expect(config.auth).toEqual(authResult?.state);
   // T79 line48: the socket gets a conflict-aware WRAPPER that delegates to it

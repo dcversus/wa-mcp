@@ -21,6 +21,13 @@ import { downloadMessageMedia } from "./media/download.ts";
 import { decryptInboundPollVote } from "./ingest/poll-vote.ts";
 import { createEventRecorder } from "./ingest/event-recorder.ts";
 import { withTransaction } from "./store/schema.ts";
+import {
+  PINNED_WA_WEB_VERSION,
+  VERSION_REJECTED_CODE,
+  fetchLatestWaWebVersion,
+  parseWaWebVersion,
+  type WaWebVersion,
+} from "./wa-version.ts";
 import type { Store } from "./store/schema.ts";
 import type { WAMessage } from "baileys";
 
@@ -59,6 +66,9 @@ export interface StartBridgeOptions {
    * QR codes run out, never after WhatsApp removes the device. Off keeps the
    * legacy auto-registration. */
   pairingOnDemand?: boolean;
+  /** reads the version WhatsApp Web serves now; called after WhatsApp rejects
+   * ours (close code 405). Defaults to fetching WhatsApp Web's service worker. */
+  fetchWaWebVersion?: () => Promise<WaWebVersion | null>;
 }
 
 export interface QrInfo {
@@ -379,6 +389,35 @@ export async function startBridge(
     );
   };
 
+  // WhatsApp rejects logins that announce an old WhatsApp Web version (close
+  // code 405). WA_WEB_VERSION pins one by hand; otherwise the pinned version
+  // is replaced by the one WhatsApp Web serves whenever ours is rejected.
+  const versionOverride = parseWaWebVersion(process.env.WA_WEB_VERSION);
+  if (process.env.WA_WEB_VERSION !== undefined && versionOverride === null) {
+    opts.logger?.warn(
+      {},
+      "WA_WEB_VERSION is not of the form 2.3000.x — ignoring it and using the built-in version",
+    );
+  }
+  let waVersion: WaWebVersion = versionOverride ?? PINNED_WA_WEB_VERSION;
+  const refreshWaVersion = async (): Promise<void> => {
+    const fetched = await (opts.fetchWaWebVersion ?? fetchLatestWaWebVersion)().catch(() => null);
+    if (fetched === null) {
+      opts.logger?.warn(
+        { version: waVersion.join(".") },
+        "WhatsApp rejected the announced WhatsApp Web version and the current one could not be fetched — set WA_WEB_VERSION=2.3000.x to override",
+      );
+      return;
+    }
+    if (fetched[2] > waVersion[2]) {
+      opts.logger?.warn(
+        { from: waVersion.join("."), to: fetched.join(".") },
+        "WhatsApp rejected the announced WhatsApp Web version — switching to the current one",
+      );
+      waVersion = fetched;
+    }
+  };
+
   const scheduleReconnect = (): void => {
     if (reconnectPending) {
       return;
@@ -426,11 +465,12 @@ export async function startBridge(
     const deviceName = opts.deviceName ?? process.env.WA_DEVICE_NAME ?? "wa-mcp";
     socket = makeWASocket({
       auth: state,
+      version: waVersion,
       printQRInTerminal: false,
       // T80 line44: full history belongs to PAIRING — a fresh account only.
       // Reconnecting a paired session must never re-trigger the full sync.
       syncFullHistory: opts.syncFullHistory === true && state.creds.account === undefined,
-      browser: opts.browser ?? [deviceName, "chrome", "0.1.2"],
+      browser: opts.browser ?? [deviceName, "chrome", "0.1.3"],
       logger: conflictAwareLogger,
       // T76 H4: the fork's process-message fetches the ORIGINAL poll message
       // through this callback to get its messageContextInfo.messageSecret —
@@ -522,6 +562,12 @@ export async function startBridge(
             status = deriveStatus(status, update);
             // T79 line49/50: quality counters + consecutive-failure streak
             if (update.connection === "close" && !closed) {
+              const code = closeCode(update);
+              const reason = update.lastDisconnect?.error?.message;
+              opts.logger?.warn(
+                { code, reason },
+                `connection closed: code ${code ?? "unknown"} (${reason ?? "no reason given"})`,
+              );
               reconnects += 1;
               lastDisconnectAt = Date.now();
               failureStreak += 1;
@@ -579,6 +625,10 @@ export async function startBridge(
             }
             if (status === "reconnecting" || status === "logged-out") {
               const code = closeCode(update);
+              const versionRefresh =
+                code === VERSION_REJECTED_CODE && versionOverride === null
+                  ? refreshWaVersion()
+                  : null;
               if (code === DisconnectReason.restartRequired) {
                 // 515 is the paired handshake step after pair-success, not a
                 // failure: reconnect IMMEDIATELY with the same creds or WhatsApp
@@ -614,6 +664,14 @@ export async function startBridge(
                     scheduleReconnect();
                   });
                 }
+              } else if (versionRefresh !== null) {
+                // reconnect only once the fetch settles (5s at most), so the
+                // next login already announces the new version
+                void versionRefresh.then(() => {
+                  if (!closed) {
+                    scheduleReconnect();
+                  }
+                });
               } else {
                 scheduleReconnect();
               }

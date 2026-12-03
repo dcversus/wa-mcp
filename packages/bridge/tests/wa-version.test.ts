@@ -21,7 +21,9 @@ describe("WhatsApp Web version", () => {
   });
 
   test("reads the client revision from WhatsApp Web's service worker", async () => {
-    const fetchFn = vi.fn(async () => new Response('x={\\"client_revision\\":1057118016,y'));
+    const fetchFn = vi.fn(
+      async (_url: string) => new Response('x={\\"client_revision\\":1057118016,y'),
+    );
     expect(await fetchLatestWaWebVersion({ fetchFn })).toEqual([2, 3000, 1057118016]);
     expect(fetchFn.mock.calls[0]?.[0]).toBe("https://web.whatsapp.com/sw.js");
   });
