@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3 — 2026-12-03
+
+### Fixed
+
+- WhatsApp connects again. Since about 2026-11-30 a paired bridge stayed on `reconnecting`: WhatsApp rejected the WhatsApp Web version the engine announced at login (close code 405, `Connection Failure`), about once a minute. The bridge now announces a current version. When WhatsApp rejects it again, the bridge reads the version WhatsApp Web serves at that moment and reconnects with it, so the next such change needs no release.
+- Every disconnect now logs its close code and reason, as `connection closed: code 405 (Connection Failure)`. Before, the reason never reached the log.
+
+### Security
+
+- `ws`, the engine's WebSocket library, moves from 8.22.0 to 8.23.1, which fixes a memory-exhaustion denial of service through automatic pong replies (GHSA-37g9-w4hg-h9qr).
+
+### Added
+
+- `WA_WEB_VERSION=2.3000.x` pins the announced WhatsApp Web version by hand. With it set, the bridge never fetches a version itself.
+
 ## 0.1.2 — 2026-11-06
 
 ### Every PR now ships its own version (#268)
